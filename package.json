@@ -1,0 +1,35 @@
+{
+  "name": "paseo-plugin-devin",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Devin CLI ACP provider plugin for Paseo with Devin-aligned model families, per-model thinking effort, Speed, and Fusion Lead/Sidekick switching.",
+  "files": [
+    "paseo-plugin.json",
+    "icon.svg",
+    "OVERVIEW.md",
+    "OVERVIEW.*.md",
+    "index.client.ts",
+    "index.client.tsx",
+    "index.server.ts",
+    "index.server.tsx",
+    "client/",
+    "server/",
+    "shared/"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test server/*.test.ts"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.18.1",
+    "@tanstack/react-query": "^5.90.11",
+    "@types/node": "^26.6.11",
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  }
+}
