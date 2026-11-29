@@ -12,7 +12,7 @@ import {
   useToast,
 } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   ADAPTIVE_MODEL_ID,
@@ -195,10 +195,16 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
   });
 
   const catalog = catalogQuery.data;
+  const hydratedRef = useRef(false);
 
-  // Hydrate modal draft state from current composer state whenever modal opens or catalog loads
+  // Hydrate modal draft state once per open (and once catalog arrives) without clobbering edits
   useEffect(() => {
-    if (!open || !catalog) return;
+    if (!open) {
+      hydratedRef.current = false;
+      return;
+    }
+    if (!catalog || hydratedRef.current) return;
+    hydratedRef.current = true;
     const currentModel = composer.agent.model ?? catalog.defaultModelId ?? ADAPTIVE_MODEL_ID;
     const isFusion = currentModel === FUSION_MODEL_ID || currentModel.startsWith("fusion-");
     setSelectedId(isFusion && catalog.fusion ? FUSION_MODEL_ID : currentModel);
@@ -472,9 +478,13 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
 
   const styles = useMemo(
     () => ({
+      modalContent: {
+        padding: 12,
+        gap: 8,
+      },
       body: {
         flex: 1,
-        gap: 12,
+        gap: 8,
       },
       searchRow: {
         flexDirection: "row" as const,
@@ -487,7 +497,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         alignItems: "center" as const,
         gap: 8,
         paddingHorizontal: 10,
-        paddingVertical: 8,
+        paddingVertical: 6,
         borderRadius: 8,
         borderWidth: 1,
         borderColor: theme.colors.border,
@@ -496,11 +506,11 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
       searchInput: {
         flex: 1,
         color: theme.colors.foreground,
-        fontSize: 14,
+        fontSize: 13,
         padding: 0,
       },
       iconButton: {
-        padding: 8,
+        padding: 6,
         borderRadius: 8,
         borderWidth: 1,
         borderColor: theme.colors.border,
@@ -508,41 +518,41 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
       },
       split: {
         flexDirection: layout.compact ? ("column" as const) : ("row" as const),
-        gap: 12,
-        minHeight: layout.compact ? undefined : 380,
+        gap: 8,
+        minHeight: layout.compact ? undefined : 510,
       },
       listPane: {
-        flex: layout.compact ? undefined : 1,
-        maxHeight: layout.compact ? 220 : 420,
+        flex: layout.compact ? undefined : 0.78,
+        maxHeight: layout.compact ? 220 : 525,
         borderRadius: 10,
         borderWidth: 1,
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface1,
       },
       detailPane: {
-        flex: layout.compact ? undefined : 1.15,
-        maxHeight: layout.compact ? undefined : 420,
+        flex: layout.compact ? undefined : 1.32,
+        maxHeight: layout.compact ? undefined : 525,
         borderRadius: 10,
         borderWidth: 1,
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface1,
-        padding: 14,
+        padding: 10,
       },
       sectionHeader: {
         fontSize: 11,
         fontWeight: "600" as const,
         color: theme.colors.foregroundMuted,
-        paddingHorizontal: 12,
-        paddingTop: 10,
-        paddingBottom: 4,
+        paddingHorizontal: 10,
+        paddingTop: 7,
+        paddingBottom: 3,
       },
       listRow: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
         justifyContent: "space-between" as const,
-        paddingHorizontal: 12,
-        paddingVertical: 9,
-        gap: 8,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        gap: 6,
       },
       listRowSelected: {
         backgroundColor: theme.colors.surface2,
@@ -550,16 +560,16 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
       listRowLeft: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
-        gap: 8,
+        gap: 7,
         flex: 1,
       },
       rowLabel: {
-        fontSize: 14,
+        fontSize: 13,
         color: theme.colors.foreground,
         fontWeight: "500" as const,
       },
       rowBadgeFree: {
-        fontSize: 12,
+        fontSize: 11,
         fontWeight: "600" as const,
         color: theme.colors.statusSuccess,
       },
@@ -568,50 +578,50 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         color: theme.colors.foregroundMuted,
       },
       detailTitle: {
-        fontSize: 17,
+        fontSize: 15,
         fontWeight: "700" as const,
         color: theme.colors.foreground,
       },
       detailSubtitle: {
-        fontSize: 12,
+        fontSize: 11,
         color: theme.colors.foregroundMuted,
-        marginTop: 2,
+        marginTop: 1,
       },
       metaRow: {
         flexDirection: "row" as const,
         flexWrap: "wrap" as const,
-        gap: 6,
-        marginTop: 6,
+        gap: 5,
+        marginTop: 4,
       },
       metaBadge: {
-        paddingHorizontal: 8,
-        paddingVertical: 3,
+        paddingHorizontal: 7,
+        paddingVertical: 2,
         borderRadius: 6,
         backgroundColor: theme.colors.surface2,
       },
       metaBadgeText: {
-        fontSize: 11,
+        fontSize: 10,
         color: theme.colors.foregroundMuted,
         fontWeight: "500" as const,
       },
       fieldBlock: {
-        marginTop: 14,
-        gap: 6,
+        marginTop: 6,
+        gap: 4,
       },
       fieldLabel: {
-        fontSize: 12,
+        fontSize: 11,
         fontWeight: "600" as const,
         color: theme.colors.foregroundMuted,
       },
       chipWrap: {
         flexDirection: "row" as const,
         flexWrap: "wrap" as const,
-        gap: 6,
+        gap: 4,
       },
       chip: {
-        paddingHorizontal: 10,
-        paddingVertical: 6,
-        borderRadius: 7,
+        paddingHorizontal: 7,
+        paddingVertical: 3,
+        borderRadius: 6,
         borderWidth: 1,
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface0,
@@ -621,7 +631,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         backgroundColor: theme.colors.accent,
       },
       chipText: {
-        fontSize: 12,
+        fontSize: 11,
         fontWeight: "500" as const,
         color: theme.colors.foreground,
       },
@@ -630,22 +640,28 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         fontWeight: "600" as const,
       },
       toggleRow: {
-        marginTop: 14,
+        marginTop: 6,
         flexDirection: "row" as const,
         alignItems: "center" as const,
         justifyContent: "space-between" as const,
-        paddingVertical: 8,
-        paddingHorizontal: 10,
+        gap: 8,
+        paddingVertical: 5,
+        paddingHorizontal: 9,
         borderRadius: 8,
         borderWidth: 1,
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface0,
       },
+      toggleInfo: {
+        flex: 1,
+        flexShrink: 1,
+      },
       toggleTrack: {
-        width: 40,
-        height: 22,
-        borderRadius: 11,
+        width: 36,
+        height: 20,
+        borderRadius: 10,
         padding: 2,
+        flexShrink: 0,
         justifyContent: "center" as const,
         backgroundColor: theme.colors.surface2,
       },
@@ -653,9 +669,9 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         backgroundColor: theme.colors.accent,
       },
       toggleThumb: {
-        width: 18,
-        height: 18,
-        borderRadius: 9,
+        width: 16,
+        height: 16,
+        borderRadius: 8,
         backgroundColor: theme.colors.foreground,
       },
       toggleThumbActive: {
@@ -663,30 +679,30 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         backgroundColor: theme.colors.accentForeground,
       },
       costSection: {
-        marginTop: 14,
-        padding: 10,
+        marginTop: 6,
+        padding: 7,
         borderRadius: 8,
         borderWidth: 1,
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface0,
-        gap: 8,
+        gap: 4,
       },
       costGrid: {
         flexDirection: "row" as const,
         flexWrap: "wrap" as const,
-        gap: 8,
+        gap: 5,
       },
       costCell: {
-        minWidth: 92,
+        minWidth: 68,
         flex: 1,
-        gap: 2,
+        gap: 1,
       },
       costLabel: {
-        fontSize: 11,
+        fontSize: 10,
         color: theme.colors.foregroundMuted,
       },
       costValue: {
-        fontSize: 12,
+        fontSize: 11,
         fontWeight: "600" as const,
         color: theme.colors.foreground,
       },
@@ -695,11 +711,11 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         alignItems: "center" as const,
         justifyContent: "flex-end" as const,
         gap: 8,
-        marginTop: 4,
+        marginTop: 2,
       },
       cancelButton: {
         paddingHorizontal: 14,
-        paddingVertical: 9,
+        paddingVertical: 8,
         borderRadius: 8,
         borderWidth: 1,
         borderColor: theme.colors.border,
@@ -707,7 +723,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
       },
       applyButton: {
         paddingHorizontal: 16,
-        paddingVertical: 9,
+        paddingVertical: 8,
         borderRadius: 8,
         backgroundColor: theme.colors.accent,
       },
@@ -800,11 +816,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
             {model.label}
           </Text>
         </View>
-        {isFree ? (
-          <Text style={styles.rowBadgeFree}>Free</Text>
-        ) : model.efforts.length > 0 ? (
-          <Text style={styles.rowBadgeMuted}>{model.efforts.length} tiers</Text>
-        ) : null}
+        {isFree ? <Text style={styles.rowBadgeFree}>Free</Text> : null}
       </Pressable>
     );
   };
@@ -822,7 +834,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         open={open}
         onOpenChange={setOpen}
       >
-        <Modal.Content>
+        <Modal.Content contentContainerStyle={styles.modalContent}>
           <View style={styles.body}>
             <View style={styles.searchRow}>
               <View style={styles.searchBox}>
@@ -1016,7 +1028,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                         }}
                         style={styles.toggleRow}
                       >
-                        <View>
+                        <View style={styles.toggleInfo}>
                           <Text style={styles.rowLabel}>Fast Mode</Text>
                           <Text style={styles.detailSubtitle}>
                             {nonStandardSpeedOption
@@ -1132,7 +1144,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                           }
                           style={styles.toggleRow}
                         >
-                          <View>
+                          <View style={styles.toggleInfo}>
                             <Text style={styles.rowLabel}>
                               {nonStandardSpeedOption.id === "ultrafast"
                                 ? "Ultrafast Mode"

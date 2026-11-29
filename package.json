@@ -1,12 +1,23 @@
 {
   "name": "paseo-plugin-devin",
-  "private": true,
-  "type": "module",
   "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "author": "edynasty",
   "description": "Devin CLI ACP provider plugin for Paseo with Devin-aligned model families, per-model thinking effort, Speed, and Fusion Lead/Sidekick switching.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/edynasty/paseo-plugin-devin.git"
+  },
+  "homepage": "https://github.com/edynasty/paseo-plugin-devin#readme",
+  "bugs": {
+    "url": "https://github.com/edynasty/paseo-plugin-devin/issues"
+  },
   "files": [
+    "LICENSE",
     "paseo-plugin.json",
     "icon.svg",
+    "assets/",
     "OVERVIEW.md",
     "OVERVIEW.*.md",
     "index.client.ts",
