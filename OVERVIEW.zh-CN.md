@@ -10,7 +10,7 @@
 ## 前置条件
 
 - 在运行 Paseo daemon 的主机上已安装 Devin CLI（`devin`）并完成 `devin auth login` 登录。
-- 需要 Paseo 0.18.1 及以上版本。
+- 需要 Paseo 0.18.0 及以上版本。
 - 作为独立 Provider（`devin-acp`）运行，不影响现有内置或自定义的 `devin` 配置及正在运行的会话。
 
 ## 数据与权限

@@ -10,7 +10,7 @@ Connects Cognition's Devin CLI to Paseo over the Agent Client Protocol (ACP) wit
 ## Setup
 
 - Install Devin CLI (`devin`) on the Paseo daemon host and sign in with `devin auth login`.
-- Requires Paseo 0.18.1 or later on macOS, Linux, or Windows where `devin acp` is supported.
+- Requires Paseo 0.18.0 or later on macOS, Linux, or Windows where `devin acp` is supported.
 - Does not modify or remove any existing custom `devin` provider entry in Paseo configuration.
 
 ## Data and permissions
