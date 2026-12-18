@@ -106,6 +106,7 @@ const SAMPLE_CLI_MODELS: DevinCliModelsOutput = {
         {
           model_uid: "fusion-gpt-6-2-astra-high-sidekick-claude-haiku-5-5-medium",
           label: "Fusion (GPT-6.2 Astra High Thinking + Claude Haiku 5.5 Medium)",
+          cost_tier: "High cost",
           cost_summary:
             "$8 / 1M Input · $0.4 / 1M Cached input · $40 / 1M Output · Sidekick: $0.1 / 1M Input · $0.01 / 1M Cached input · $0.5 / 1M Output",
         },
@@ -229,7 +230,12 @@ describe("buildDevinCatalogIndex", () => {
 
     const haikuPairing = resolveFusionPairing(index, "gpt-6-2-astra", "claude-haiku-5-5-medium");
     assert.equal(haikuPairing?.supportsFast, true);
+    assert.equal(haikuPairing?.standardCostTier, "High cost");
     assert.ok(haikuPairing?.fastCostSummary?.includes("$16 / 1M"));
+
+    const sweSingle = index.singleById.get("swe-2-1-medium");
+    assert.equal(sweSingle?.costTier, "Free");
+    assert.equal(sweSingle?.fastCostTier, "High cost");
 
     const swePairing = resolveFusionPairing(index, "gpt-6-2-astra", "swe-2-medium");
     assert.equal(swePairing?.supportsFast, false);

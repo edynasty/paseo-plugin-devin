@@ -30,12 +30,107 @@ import {
 
 interface CostCell {
   readonly label: string;
-  readonly value: string;
+  readonly shortLabel: string;
+  readonly rate: string;
+  readonly raw: string;
 }
 
 interface ParsedCostBreakdown {
   readonly primary: readonly CostCell[];
   readonly sidekick: readonly CostCell[];
+  readonly sidekickIsFree: boolean;
+}
+
+type CostTierKind = "free" | "low" | "med" | "high" | "unknown";
+
+interface CostTierStyle {
+  readonly kind: CostTierKind;
+  readonly shortLabel: string;
+  readonly fullLabel: string;
+  readonly textColor: string;
+  readonly bgColor: string;
+  readonly borderColor: string;
+}
+
+function withAlpha(color: string, alpha: number, fallback: string): string {
+  const clamped = Math.max(0, Math.min(1, alpha));
+  const hex = color.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(hex)) {
+    const a = Math.round(clamped * 255)
+      .toString(16)
+      .padStart(2, "0");
+    return `${hex}${a}`;
+  }
+  if (/^#[0-9a-fA-F]{3}$/.test(hex)) {
+    const r = hex[1];
+    const g = hex[2];
+    const b = hex[3];
+    const a = Math.round(clamped * 255)
+      .toString(16)
+      .padStart(2, "0");
+    return `#${r}${r}${g}${g}${b}${b}${a}`;
+  }
+  const rgbMatch = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(hex);
+  if (rgbMatch) {
+    return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${clamped})`;
+  }
+  return fallback;
+}
+
+function getCostTierStyle(
+  rawTier: string | undefined,
+  theme: PluginComposerItemProps["theme"],
+): CostTierStyle | null {
+  if (!rawTier || !rawTier.trim()) return null;
+  const lower = rawTier.trim().toLowerCase();
+  if (lower === "free") {
+    return {
+      kind: "free",
+      shortLabel: "Free",
+      fullLabel: "Free",
+      textColor: theme.colors.statusSuccess,
+      bgColor: withAlpha(theme.colors.statusSuccess, 0.14, theme.colors.surface2),
+      borderColor: withAlpha(theme.colors.statusSuccess, 0.3, theme.colors.border),
+    };
+  }
+  if (lower.startsWith("low")) {
+    return {
+      kind: "low",
+      shortLabel: "Low",
+      fullLabel: "Low cost",
+      textColor: theme.colors.foregroundMuted,
+      bgColor: theme.colors.surface2,
+      borderColor: theme.colors.border,
+    };
+  }
+  if (lower.startsWith("med")) {
+    return {
+      kind: "med",
+      shortLabel: "Med",
+      fullLabel: "Med cost",
+      textColor: theme.colors.statusWarning,
+      bgColor: withAlpha(theme.colors.statusWarning, 0.14, theme.colors.surface2),
+      borderColor: withAlpha(theme.colors.statusWarning, 0.32, theme.colors.border),
+    };
+  }
+  if (lower.startsWith("high")) {
+    return {
+      kind: "high",
+      shortLabel: "High",
+      fullLabel: "High cost",
+      textColor: theme.colors.statusDanger,
+      bgColor: withAlpha(theme.colors.statusDanger, 0.12, theme.colors.surface2),
+      borderColor: withAlpha(theme.colors.statusDanger, 0.28, theme.colors.border),
+    };
+  }
+  return {
+    kind: "unknown",
+    shortLabel: rawTier.trim(),
+    fullLabel: rawTier.trim(),
+    textColor: theme.colors.foregroundMuted,
+    bgColor: theme.colors.surface2,
+    borderColor: theme.colors.border,
+  };
 }
 
 function formatContextLabel(tokens?: number): string | null {
@@ -49,23 +144,32 @@ function formatContextLabel(tokens?: number): string | null {
   return `${tokens} context`;
 }
 
-function parseCostParts(segment: string, prefix: string): CostCell[] {
+function shortenRateLabel(rawLabel: string): string {
+  const lower = rawLabel.toLowerCase();
+  if (lower.includes("cached")) return "Cached";
+  if (lower.includes("output")) return "Output";
+  if (lower.includes("input")) return "Input";
+  return rawLabel;
+}
+
+function parseCostParts(segment: string, stripSidekickPrefix: boolean): CostCell[] {
   const trimmed = segment.trim();
-  if (!trimmed) return [];
-  if (/^free$/i.test(trimmed)) {
-    return [{ label: prefix ? `${prefix} cost` : "Cost", value: "Free" }];
-  }
+  if (!trimmed || /^free$/i.test(trimmed)) return [];
   const cells: CostCell[] = [];
   for (const part of trimmed.split("·")) {
     const item = part.trim();
-    const match = /^(\$[\d.]+\s*\/\s*1M)\s+(.+)$/i.exec(item);
+    const match = /^(\$[\d.]+)\s*\/\s*1M\s+(.+)$/i.exec(item);
     if (match) {
-      const value = match[1].replace(/\s+/g, " ");
-      const rawLabel = match[2].trim();
-      const label = prefix ? `${prefix} ${rawLabel.toLowerCase()}` : rawLabel;
-      cells.push({ label, value });
-    } else if (item) {
-      cells.push({ label: prefix || "Cost", value: item });
+      const rate = match[1];
+      const rawLabel = stripSidekickPrefix
+        ? match[2].trim().replace(/^sidekick\s+/i, "")
+        : match[2].trim();
+      cells.push({
+        label: rawLabel,
+        shortLabel: shortenRateLabel(rawLabel),
+        rate,
+        raw: `${rate} / 1M`,
+      });
     }
   }
   return cells;
@@ -76,17 +180,66 @@ function parseCostSummary(summary?: string): ParsedCostBreakdown | null {
   const sidekickColon = /·\s*Sidekick:\s*/i.exec(summary);
   if (sidekickColon) {
     const leadSegment = summary.slice(0, sidekickColon.index);
-    const sidekickSegment = summary.slice(sidekickColon.index + sidekickColon[0].length);
+    const sidekickSegment = summary.slice(sidekickColon.index + sidekickColon[0].length).trim();
+    const sidekickIsFree = /^free$/i.test(sidekickSegment);
     return {
-      primary: parseCostParts(leadSegment, ""),
-      sidekick: parseCostParts(sidekickSegment, "Sidekick"),
+      primary: parseCostParts(leadSegment, false),
+      sidekick: sidekickIsFree ? [] : parseCostParts(sidekickSegment, true),
+      sidekickIsFree,
     };
   }
-  const all = parseCostParts(summary, "");
-  if (all.length === 0) return null;
-  const primary = all.filter((cell) => !/^sidekick\b/i.test(cell.label));
-  const sidekick = all.filter((cell) => /^sidekick\b/i.test(cell.label));
-  return { primary, sidekick };
+
+  const primaryParts: string[] = [];
+  const sidekickParts: string[] = [];
+  for (const part of summary.split("·")) {
+    const item = part.trim();
+    if (!item) continue;
+    if (/\bsidekick\b/i.test(item)) {
+      sidekickParts.push(item);
+    } else {
+      primaryParts.push(item);
+    }
+  }
+  const primary = parseCostParts(primaryParts.join(" · "), false);
+  const sidekick = parseCostParts(sidekickParts.join(" · "), true);
+  if (primary.length === 0 && sidekick.length === 0) return null;
+  return {
+    primary,
+    sidekick,
+    sidekickIsFree: false,
+  };
+}
+
+function compactInOutSummary(summary?: string, isFreeFallback?: boolean): string | null {
+  const parsed = parseCostSummary(summary);
+  if (parsed && parsed.primary.length > 0) {
+    const input = parsed.primary.find((c) => c.shortLabel === "Input")?.rate;
+    const output = parsed.primary.find((c) => c.shortLabel === "Output")?.rate;
+    if (input && output) return `${input}/${output}`;
+    if (input) return input;
+  }
+  if (isFreeFallback) return "Free";
+  return null;
+}
+
+function buildSpeedPriceComparison(options: {
+  standardCostSummary?: string;
+  fastCostSummary?: string;
+  standardIsFree?: boolean;
+  speedId: string;
+}): string {
+  const std = compactInOutSummary(options.standardCostSummary, options.standardIsFree);
+  const fast = compactInOutSummary(options.fastCostSummary, false);
+  const modeLabel = options.speedId === "ultrafast" ? "Ultrafast" : "Fast";
+  if (std && fast && std !== fast) {
+    return `${std} → ${fast} / 1M (in/out)`;
+  }
+  if (fast) {
+    return `${modeLabel}: ${fast} / 1M (in/out)`;
+  }
+  return options.speedId === "ultrafast"
+    ? "Lower latency inference at higher token pricing"
+    : "Higher speed inference at higher token pricing";
 }
 
 function effortTitle(id?: string | null): string | null {
@@ -196,6 +349,13 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
 
   const catalog = catalogQuery.data;
   const hydratedRef = useRef(false);
+
+  const liveModelId = useMemo(() => {
+    const raw = composer.agent.model ?? catalog?.defaultModelId ?? null;
+    if (!raw) return null;
+    if (raw === FUSION_MODEL_ID || raw.startsWith("fusion-")) return FUSION_MODEL_ID;
+    return raw;
+  }, [composer.agent.model, catalog?.defaultModelId]);
 
   // Hydrate modal draft state once per open (and once catalog arrives) without clobbering edits
   useEffect(() => {
@@ -476,15 +636,32 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
     return findFusionPairing(catalog.fusion, activeFusionLead.id, selectedSidekickId);
   }, [catalog, activeFusionLead, selectedSidekickId]);
 
+  const accentTint = useMemo(
+    () => withAlpha(theme.colors.accent, 0.14, theme.colors.surface2),
+    [theme.colors.accent, theme.colors.surface2],
+  );
+  const accentBorderTint = useMemo(
+    () => withAlpha(theme.colors.accent, 0.38, theme.colors.accent),
+    [theme.colors.accent],
+  );
+  const successTint = useMemo(
+    () => withAlpha(theme.colors.statusSuccess, 0.12, theme.colors.surface2),
+    [theme.colors.statusSuccess, theme.colors.surface2],
+  );
+  const successBorderTint = useMemo(
+    () => withAlpha(theme.colors.statusSuccess, 0.3, theme.colors.border),
+    [theme.colors.statusSuccess, theme.colors.border],
+  );
+
   const styles = useMemo(
     () => ({
       modalContent: {
-        padding: 12,
-        gap: 8,
+        padding: 14,
+        gap: 10,
       },
       body: {
         flex: 1,
-        gap: 8,
+        gap: 10,
       },
       searchRow: {
         flexDirection: "row" as const,
@@ -496,9 +673,9 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         flexDirection: "row" as const,
         alignItems: "center" as const,
         gap: 8,
-        paddingHorizontal: 10,
-        paddingVertical: 6,
-        borderRadius: 8,
+        paddingHorizontal: 11,
+        height: 36,
+        borderRadius: 10,
         borderWidth: 1,
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface1,
@@ -509,119 +686,247 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         fontSize: 13,
         padding: 0,
       },
+      clearButton: {
+        padding: 2,
+      },
       iconButton: {
-        padding: 6,
-        borderRadius: 8,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
-        backgroundColor: theme.colors.surface1,
-      },
-      split: {
-        flexDirection: layout.compact ? ("column" as const) : ("row" as const),
-        gap: 8,
-        minHeight: layout.compact ? undefined : 510,
-      },
-      listPane: {
-        flex: layout.compact ? undefined : 0.78,
-        maxHeight: layout.compact ? 220 : 525,
+        width: 36,
+        height: 36,
+        alignItems: "center" as const,
+        justifyContent: "center" as const,
         borderRadius: 10,
         borderWidth: 1,
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface1,
+      },
+      splitShell: {
+        flexDirection: layout.compact ? ("column" as const) : ("row" as const),
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface0,
+        overflow: "hidden" as const,
+        minHeight: layout.compact ? undefined : 500,
+      },
+      listPane: {
+        flex: layout.compact ? undefined : 0.86,
+        maxHeight: layout.compact ? 220 : 520,
+        backgroundColor: theme.colors.surface0,
+        borderRightWidth: layout.compact ? 0 : 1,
+        borderBottomWidth: layout.compact ? 1 : 0,
+        borderColor: theme.colors.border,
+      },
+      listPaneContent: {
+        paddingVertical: 6,
       },
       detailPane: {
         flex: layout.compact ? undefined : 1.32,
-        maxHeight: layout.compact ? undefined : 525,
-        borderRadius: 10,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
+        maxHeight: layout.compact ? undefined : 520,
         backgroundColor: theme.colors.surface1,
-        padding: 10,
+      },
+      detailPaneContent: {
+        padding: layout.compact ? 14 : 18,
+        gap: 14,
+      },
+      listDivider: {
+        height: 1,
+        backgroundColor: theme.colors.border,
+        marginHorizontal: 12,
+        marginVertical: 6,
       },
       sectionHeader: {
-        fontSize: 11,
+        fontSize: 10,
         fontWeight: "600" as const,
+        letterSpacing: 0.7,
+        textTransform: "uppercase" as const,
         color: theme.colors.foregroundMuted,
-        paddingHorizontal: 10,
-        paddingTop: 7,
-        paddingBottom: 3,
+        paddingHorizontal: 14,
+        paddingTop: 8,
+        paddingBottom: 4,
       },
       listRow: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
         justifyContent: "space-between" as const,
+        marginHorizontal: 6,
+        marginVertical: 1,
         paddingHorizontal: 10,
-        paddingVertical: 6,
-        gap: 6,
+        paddingVertical: 8,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: "transparent",
+        gap: 8,
       },
       listRowSelected: {
-        backgroundColor: theme.colors.surface2,
+        backgroundColor: accentTint,
+        borderColor: accentBorderTint,
       },
       listRowLeft: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
-        gap: 7,
+        gap: 8,
         flex: 1,
+        minWidth: 0,
+      },
+      featuredIconWrap: {
+        width: 24,
+        height: 24,
+        borderRadius: 7,
+        alignItems: "center" as const,
+        justifyContent: "center" as const,
+        backgroundColor: theme.colors.surface2,
+      },
+      featuredIconWrapSelected: {
+        backgroundColor: withAlpha(theme.colors.accent, 0.22, theme.colors.surface2),
+      },
+      rowTitleCol: {
+        flex: 1,
+        minWidth: 0,
+      },
+      rowLabelLine: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 5,
       },
       rowLabel: {
         fontSize: 13,
         color: theme.colors.foreground,
         fontWeight: "500" as const,
+        flexShrink: 1,
       },
-      rowBadgeFree: {
-        fontSize: 11,
+      rowLabelSelected: {
         fontWeight: "600" as const,
-        color: theme.colors.statusSuccess,
       },
-      rowBadgeMuted: {
-        fontSize: 11,
-        color: theme.colors.foregroundMuted,
-      },
-      detailTitle: {
-        fontSize: 15,
-        fontWeight: "700" as const,
-        color: theme.colors.foreground,
-      },
-      detailSubtitle: {
+      rowSubtleMeta: {
         fontSize: 11,
         color: theme.colors.foregroundMuted,
         marginTop: 1,
       },
-      metaRow: {
-        flexDirection: "row" as const,
-        flexWrap: "wrap" as const,
-        gap: 5,
-        marginTop: 4,
+      liveDot: {
+        width: 6,
+        height: 6,
+        borderRadius: 3,
+        backgroundColor: theme.colors.statusSuccess,
+        flexShrink: 0,
       },
-      metaBadge: {
+      microTag: {
+        paddingHorizontal: 5,
+        paddingVertical: 1,
+        borderRadius: 4,
+        backgroundColor: accentTint,
+      },
+      microTagText: {
+        fontSize: 9,
+        fontWeight: "700" as const,
+        letterSpacing: 0.4,
+        textTransform: "uppercase" as const,
+        color: theme.colors.accent,
+      },
+      tierPill: {
         paddingHorizontal: 7,
         paddingVertical: 2,
         borderRadius: 6,
-        backgroundColor: theme.colors.surface2,
+        borderWidth: 1,
+        flexShrink: 0,
+      },
+      tierPillText: {
+        fontSize: 10,
+        fontWeight: "600" as const,
+      },
+      detailHeader: {
+        gap: 8,
+      },
+      detailTitleRow: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 10,
+      },
+      detailIconBox: {
+        width: 32,
+        height: 32,
+        borderRadius: 9,
+        alignItems: "center" as const,
+        justifyContent: "center" as const,
+        backgroundColor: accentTint,
+        borderWidth: 1,
+        borderColor: accentBorderTint,
+      },
+      detailTitleTextCol: {
+        flex: 1,
+        minWidth: 0,
+      },
+      detailTitleLine: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 6,
+      },
+      detailTitle: {
+        fontSize: 17,
+        fontWeight: "700" as const,
+        color: theme.colors.foreground,
+      },
+      detailSubtitle: {
+        fontSize: 12,
+        lineHeight: 17,
+        color: theme.colors.foregroundMuted,
+      },
+      metaRow: {
+        flexDirection: "row" as const,
+        flexWrap: "wrap" as const,
+        alignItems: "center" as const,
+        gap: 6,
+      },
+      metaBadge: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 4,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface0,
       },
       metaBadgeText: {
-        fontSize: 10,
+        fontSize: 11,
         color: theme.colors.foregroundMuted,
         fontWeight: "500" as const,
       },
+      detailDivider: {
+        height: 1,
+        backgroundColor: theme.colors.border,
+      },
       fieldBlock: {
-        marginTop: 6,
-        gap: 4,
+        gap: 7,
+      },
+      fieldHeaderRow: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        justifyContent: "space-between" as const,
       },
       fieldLabel: {
+        fontSize: 10,
+        fontWeight: "700" as const,
+        letterSpacing: 0.7,
+        textTransform: "uppercase" as const,
+        color: theme.colors.foregroundMuted,
+      },
+      fieldHint: {
         fontSize: 11,
-        fontWeight: "600" as const,
         color: theme.colors.foregroundMuted,
       },
       chipWrap: {
         flexDirection: "row" as const,
         flexWrap: "wrap" as const,
-        gap: 4,
+        gap: 6,
       },
       chip: {
-        paddingHorizontal: 7,
-        paddingVertical: 3,
-        borderRadius: 6,
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 6,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
         borderWidth: 1,
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface0,
@@ -631,7 +936,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         backgroundColor: theme.colors.accent,
       },
       chipText: {
-        fontSize: 11,
+        fontSize: 12,
         fontWeight: "500" as const,
         color: theme.colors.foreground,
       },
@@ -639,27 +944,104 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         color: theme.colors.accentForeground,
         fontWeight: "600" as const,
       },
-      toggleRow: {
-        marginTop: 6,
+      chipTierText: {
+        fontSize: 10,
+        fontWeight: "600" as const,
+      },
+      segmentedTrack: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
-        justifyContent: "space-between" as const,
+        padding: 3,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface0,
+        gap: 3,
+      },
+      segmentedItem: {
+        flex: 1,
+        alignItems: "center" as const,
+        justifyContent: "center" as const,
+        paddingVertical: 6,
+        paddingHorizontal: 6,
+        borderRadius: 7,
+      },
+      segmentedItemActive: {
+        backgroundColor: theme.colors.accent,
+      },
+      segmentedText: {
+        fontSize: 12,
+        fontWeight: "500" as const,
+        color: theme.colors.foregroundMuted,
+      },
+      segmentedTextActive: {
+        color: theme.colors.accentForeground,
+        fontWeight: "600" as const,
+      },
+      infoStrip: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
         gap: 8,
-        paddingVertical: 5,
-        paddingHorizontal: 9,
-        borderRadius: 8,
+        paddingHorizontal: 11,
+        paddingVertical: 8,
+        borderRadius: 9,
         borderWidth: 1,
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface0,
       },
+      toggleCard: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        justifyContent: "space-between" as const,
+        gap: 10,
+        paddingVertical: 10,
+        paddingHorizontal: 12,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface0,
+      },
+      toggleCardActive: {
+        borderColor: accentBorderTint,
+        backgroundColor: accentTint,
+      },
+      toggleLeft: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 9,
+        flex: 1,
+        minWidth: 0,
+      },
+      toggleIconWrap: {
+        width: 26,
+        height: 26,
+        borderRadius: 7,
+        alignItems: "center" as const,
+        justifyContent: "center" as const,
+        backgroundColor: theme.colors.surface2,
+        flexShrink: 0,
+      },
+      toggleIconWrapActive: {
+        backgroundColor: withAlpha(theme.colors.accent, 0.22, theme.colors.surface2),
+      },
       toggleInfo: {
         flex: 1,
-        flexShrink: 1,
+        minWidth: 0,
+        gap: 1,
+      },
+      toggleTitle: {
+        fontSize: 13,
+        fontWeight: "600" as const,
+        color: theme.colors.foreground,
+      },
+      toggleSubtitle: {
+        fontSize: 11,
+        color: theme.colors.foregroundMuted,
       },
       toggleTrack: {
-        width: 36,
-        height: 20,
-        borderRadius: 10,
+        width: 38,
+        height: 22,
+        borderRadius: 11,
         padding: 2,
         flexShrink: 0,
         justifyContent: "center" as const,
@@ -669,62 +1051,125 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         backgroundColor: theme.colors.accent,
       },
       toggleThumb: {
-        width: 16,
-        height: 16,
-        borderRadius: 8,
+        width: 18,
+        height: 18,
+        borderRadius: 9,
         backgroundColor: theme.colors.foreground,
       },
       toggleThumbActive: {
         alignSelf: "flex-end" as const,
         backgroundColor: theme.colors.accentForeground,
       },
-      costSection: {
-        marginTop: 6,
-        padding: 7,
-        borderRadius: 8,
+      pricingCard: {
+        padding: 12,
+        borderRadius: 10,
         borderWidth: 1,
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface0,
-        gap: 4,
+        gap: 10,
       },
-      costGrid: {
+      pricingFreeCard: {
         flexDirection: "row" as const,
-        flexWrap: "wrap" as const,
-        gap: 5,
+        alignItems: "center" as const,
+        justifyContent: "space-between" as const,
+        paddingVertical: 10,
+        paddingHorizontal: 12,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: successBorderTint,
+        backgroundColor: successTint,
       },
-      costCell: {
-        minWidth: 68,
-        flex: 1,
-        gap: 1,
+      pricingFreeLeft: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 8,
       },
-      costLabel: {
-        fontSize: 10,
+      pricingFreeTitle: {
+        fontSize: 13,
+        fontWeight: "600" as const,
+        color: theme.colors.statusSuccess,
+      },
+      pricingFreeHint: {
+        fontSize: 11,
         color: theme.colors.foregroundMuted,
       },
-      costValue: {
-        fontSize: 11,
+      pricingGrid: {
+        flexDirection: "row" as const,
+        alignItems: "stretch" as const,
+      },
+      pricingCell: {
+        flex: 1,
+        paddingHorizontal: 8,
+        gap: 2,
+      },
+      pricingCellBorder: {
+        borderLeftWidth: 1,
+        borderLeftColor: theme.colors.border,
+      },
+      pricingValue: {
+        fontSize: 15,
+        fontWeight: "700" as const,
+        color: theme.colors.foreground,
+      },
+      pricingValueCompact: {
+        fontSize: 13,
         fontWeight: "600" as const,
         color: theme.colors.foreground,
+      },
+      pricingLabel: {
+        fontSize: 11,
+        color: theme.colors.foregroundMuted,
+      },
+      pricingSubHeader: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        justifyContent: "space-between" as const,
+        paddingTop: 8,
+        borderTopWidth: 1,
+        borderTopColor: theme.colors.border,
       },
       footerRow: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
-        justifyContent: "flex-end" as const,
+        justifyContent: "space-between" as const,
+        gap: 10,
+        paddingTop: 8,
+        borderTopWidth: 1,
+        borderTopColor: theme.colors.border,
+      },
+      footerSummary: {
+        flex: 1,
+        minWidth: 0,
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 6,
+      },
+      footerSummaryText: {
+        fontSize: 12,
+        color: theme.colors.foregroundMuted,
+        flexShrink: 1,
+      },
+      footerButtons: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
         gap: 8,
-        marginTop: 2,
+        flexShrink: 0,
       },
       cancelButton: {
         paddingHorizontal: 14,
         paddingVertical: 8,
-        borderRadius: 8,
+        borderRadius: 9,
         borderWidth: 1,
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface1,
       },
       applyButton: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        gap: 6,
         paddingHorizontal: 16,
         paddingVertical: 8,
-        borderRadius: 8,
+        borderRadius: 9,
         backgroundColor: theme.colors.accent,
       },
       applyButtonDisabled: {
@@ -746,24 +1191,12 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         color: theme.colors.foregroundMuted,
       },
     }),
-    [theme, layout.compact],
+    [theme, layout.compact, accentTint, accentBorderTint, successTint, successBorderTint],
   );
 
   if (!isDevin) return null;
 
   const isFusionSelected = selectedId === FUSION_MODEL_ID && catalog?.fusion != null;
-
-  // Determine current cost breakdown for the detail pane
-  const activeCostSummary = isFusionSelected
-    ? selectedSpeed === "fast" && activeFusionPairing?.supportsFast
-      ? activeFusionPairing.fastCostSummary ?? activeFusionPairing.standardCostSummary
-      : activeFusionPairing?.standardCostSummary
-    : activeSingle
-      ? selectedSpeed !== "standard"
-        ? activeSingle.fastCostSummary ?? activeSingle.standardCostSummary
-        : activeSingle.standardCostSummary
-      : undefined;
-  const costBreakdown = parseCostSummary(activeCostSummary);
 
   const nonStandardSpeedOption = isFusionSelected
     ? activeFusionPairing?.supportsFast
@@ -774,15 +1207,39 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
   const isFastOn =
     nonStandardSpeedOption !== null && selectedSpeed === nonStandardSpeedOption.id;
 
-  const applySummary = (() => {
-    if (applying) return "Applying...";
+  const activeCostSummary = isFusionSelected
+    ? isFastOn
+      ? activeFusionPairing?.fastCostSummary ?? activeFusionPairing?.standardCostSummary
+      : activeFusionPairing?.standardCostSummary
+    : activeSingle
+      ? isFastOn
+        ? activeSingle.fastCostSummary ?? activeSingle.standardCostSummary
+        : activeSingle.standardCostSummary
+      : undefined;
+
+  const activeCostTierRaw = isFusionSelected
+    ? isFastOn
+      ? activeFusionPairing?.fastCostTier ?? activeFusionPairing?.standardCostTier
+      : activeFusionPairing?.standardCostTier
+    : activeSingle
+      ? isFastOn
+        ? activeSingle.fastCostTier ?? activeSingle.costTier
+        : activeSingle.costTier
+      : undefined;
+
+  const activeTierStyle = getCostTierStyle(activeCostTierRaw, theme);
+  const costBreakdown = parseCostSummary(activeCostSummary);
+  const isFreeSelection =
+    activeTierStyle?.kind === "free" && (!costBreakdown || costBreakdown.primary.length === 0);
+
+  const selectionSummary = (() => {
     if (isFusionSelected && activeFusionLead && catalog?.fusion) {
       const sk = catalog.fusion.sidekicks.find((s) => s.id === selectedSidekickId);
       const eff = activeFusionLead.efforts.length > 0 ? effortTitle(selectedEffort) : null;
-      const parts = [`${activeFusionLead.label}${sk ? ` + ${sk.shortLabel}` : ""}`];
+      const parts = [`Fusion · ${activeFusionLead.label}${sk ? ` + ${sk.shortLabel}` : ""}`];
       if (eff) parts.push(eff);
       if (isFastOn) parts.push("Fast");
-      return `Apply Fusion (${parts.join(" · ")})`;
+      return parts.join(" · ");
     }
     if (activeSingle) {
       const eff = activeSingle.efforts.length > 0 ? effortTitle(selectedEffort) : null;
@@ -790,34 +1247,179 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
       const parts = [activeSingle.label];
       if (eff) parts.push(eff);
       if (sp) parts.push(sp);
-      return `Apply ${parts.join(" · ")}`;
+      return parts.join(" · ");
     }
-    return "Apply";
+    return "Select a model";
   })();
+
+  const applyButtonLabel = applying ? "Applying..." : layout.compact ? "Apply" : "Apply Model";
+
+  const renderTierPill = (tier: CostTierStyle | null, useFullLabel = false) => {
+    if (!tier) return null;
+    return (
+      <View
+        style={[
+          styles.tierPill,
+          {
+            backgroundColor: tier.bgColor,
+            borderColor: tier.borderColor,
+          },
+        ]}
+      >
+        <Text style={[styles.tierPillText, { color: tier.textColor }]}>
+          {useFullLabel ? tier.fullLabel : tier.shortLabel}
+        </Text>
+      </View>
+    );
+  };
 
   const renderModelRow = (model: DevinSingleModel) => {
     const selected = selectedId === model.id;
-    const isFree = model.costTier?.toLowerCase() === "free";
+    const isLive = liveModelId === model.id;
+    const isAdaptive = model.id === ADAPTIVE_MODEL_ID;
+    const tierStyle = getCostTierStyle(model.costTier, theme);
+
     return (
       <Pressable
         key={model.id}
         accessibilityRole="button"
         accessibilityLabel={model.label}
         onPress={() => handleSelectFamily(model.id)}
-        style={[styles.listRow, selected && styles.listRowSelected]}
+        style={({ pressed }) => [
+          styles.listRow,
+          selected && styles.listRowSelected,
+          pressed && !selected && { backgroundColor: theme.colors.surface1 },
+        ]}
       >
         <View style={styles.listRowLeft}>
-          <Icon
-            name={model.id === ADAPTIVE_MODEL_ID ? "Sparkles" : "Cpu"}
-            size={14}
-            color={selected ? theme.colors.accent : theme.colors.foregroundMuted}
-          />
-          <Text style={styles.rowLabel} numberOfLines={1}>
-            {model.label}
-          </Text>
+          {isAdaptive ? (
+            <View
+              style={[
+                styles.featuredIconWrap,
+                selected && styles.featuredIconWrapSelected,
+              ]}
+            >
+              <Icon
+                name="Sparkles"
+                size={13}
+                color={selected ? theme.colors.accent : theme.colors.foregroundMuted}
+              />
+            </View>
+          ) : (
+            <Icon
+              name="Cpu"
+              size={14}
+              color={selected ? theme.colors.accent : theme.colors.foregroundMuted}
+            />
+          )}
+          <View style={styles.rowTitleCol}>
+            <View style={styles.rowLabelLine}>
+              <Text
+                style={[styles.rowLabel, selected && styles.rowLabelSelected]}
+                numberOfLines={1}
+              >
+                {model.label}
+              </Text>
+              {isLive ? <View style={styles.liveDot} /> : null}
+              {model.isNew ? (
+                <View style={styles.microTag}>
+                  <Text style={styles.microTagText}>New</Text>
+                </View>
+              ) : model.isBeta ? (
+                <View style={styles.microTag}>
+                  <Text style={styles.microTagText}>Beta</Text>
+                </View>
+              ) : null}
+            </View>
+            {isAdaptive ? (
+              <Text style={styles.rowSubtleMeta} numberOfLines={1}>
+                Auto quality &amp; cost
+              </Text>
+            ) : null}
+          </View>
         </View>
-        {isFree ? <Text style={styles.rowBadgeFree}>Free</Text> : null}
+        {isAdaptive ? (
+          <View
+            style={[
+              styles.tierPill,
+              {
+                backgroundColor: theme.colors.surface2,
+                borderColor: theme.colors.border,
+              },
+            ]}
+          >
+            <Text style={[styles.tierPillText, { color: theme.colors.foregroundMuted }]}>
+              Auto
+            </Text>
+          </View>
+        ) : (
+          renderTierPill(tierStyle, false)
+        )}
       </Pressable>
+    );
+  };
+
+  const renderPricingCard = () => {
+    if (isFreeSelection) {
+      return (
+        <View style={styles.pricingFreeCard}>
+          <View style={styles.pricingFreeLeft}>
+            <Icon name="Check" size={14} color={theme.colors.statusSuccess} />
+            <Text style={styles.pricingFreeTitle}>Free</Text>
+          </View>
+          <Text style={styles.pricingFreeHint}>$0 / 1M tokens · Standard speed</Text>
+        </View>
+      );
+    }
+
+    if (!costBreakdown || costBreakdown.primary.length === 0) return null;
+
+    return (
+      <View style={styles.pricingCard}>
+        <View style={styles.fieldHeaderRow}>
+          <Text style={styles.fieldLabel}>
+            {isFusionSelected ? "Lead Pricing" : "Pricing"}
+          </Text>
+          <Text style={styles.fieldHint}>per 1M tokens</Text>
+        </View>
+        <View style={styles.pricingGrid}>
+          {costBreakdown.primary.map((cell, index) => (
+            <View
+              key={cell.label}
+              style={[styles.pricingCell, index > 0 && styles.pricingCellBorder]}
+            >
+              <Text style={styles.pricingValue}>{cell.rate}</Text>
+              <Text style={styles.pricingLabel}>{cell.shortLabel}</Text>
+            </View>
+          ))}
+        </View>
+
+        {isFusionSelected && (costBreakdown.sidekickIsFree || costBreakdown.sidekick.length > 0) ? (
+          <>
+            <View style={styles.pricingSubHeader}>
+              <Text style={styles.fieldLabel}>Sidekick Pricing</Text>
+              {costBreakdown.sidekickIsFree ? (
+                renderTierPill(getCostTierStyle("Free", theme), true)
+              ) : (
+                <Text style={styles.fieldHint}>per 1M tokens</Text>
+              )}
+            </View>
+            {!costBreakdown.sidekickIsFree && costBreakdown.sidekick.length > 0 ? (
+              <View style={styles.pricingGrid}>
+                {costBreakdown.sidekick.map((cell, index) => (
+                  <View
+                    key={cell.label}
+                    style={[styles.pricingCell, index > 0 && styles.pricingCellBorder]}
+                  >
+                    <Text style={styles.pricingValueCompact}>{cell.rate}</Text>
+                    <Text style={styles.pricingLabel}>{cell.shortLabel}</Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+          </>
+        ) : null}
+      </View>
     );
   };
 
@@ -843,17 +1445,27 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                   style={styles.searchInput}
                   value={search}
                   onChangeText={setSearch}
-                  placeholder="Search all models..."
+                  placeholder="Search models, Fusion leads, or cost tier..."
                   placeholderTextColor={theme.colors.foregroundMuted}
                   autoCapitalize="none"
                   autoCorrect={false}
                 />
+                {search.length > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear search"
+                    onPress={() => setSearch("")}
+                    style={styles.clearButton}
+                  >
+                    <Icon name="X" size={13} color={theme.colors.foregroundMuted} />
+                  </Pressable>
+                ) : null}
               </View>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Refresh Devin models"
                 onPress={handleRefresh}
-                style={styles.iconButton}
+                style={({ pressed }) => [styles.iconButton, pressed && { opacity: 0.75 }]}
               >
                 <Icon name="RefreshCw" size={14} color={theme.colors.foreground} />
               </Pressable>
@@ -866,8 +1478,11 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                 Failed to load Devin models. Confirm `devin auth status` on the daemon host.
               </Text>
             ) : (
-              <View style={styles.split}>
-                <ScrollView style={styles.listPane}>
+              <View style={styles.splitShell}>
+                <ScrollView
+                  style={styles.listPane}
+                  contentContainerStyle={styles.listPaneContent}
+                >
                   {showAdaptive
                     ? renderModelRow(
                         catalog!.models.find((m) => m.id === ADAPTIVE_MODEL_ID)!,
@@ -879,27 +1494,72 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                       accessibilityRole="button"
                       accessibilityLabel="Fusion"
                       onPress={() => handleSelectFamily(FUSION_MODEL_ID)}
-                      style={[
+                      style={({ pressed }) => [
                         styles.listRow,
                         selectedId === FUSION_MODEL_ID && styles.listRowSelected,
+                        pressed &&
+                          selectedId !== FUSION_MODEL_ID && {
+                            backgroundColor: theme.colors.surface1,
+                          },
                       ]}
                     >
                       <View style={styles.listRowLeft}>
-                        <Icon
-                          name="Layers"
-                          size={14}
-                          color={
-                            selectedId === FUSION_MODEL_ID
-                              ? theme.colors.accent
-                              : theme.colors.foregroundMuted
-                          }
-                        />
-                        <Text style={styles.rowLabel}>Fusion</Text>
+                        <View
+                          style={[
+                            styles.featuredIconWrap,
+                            selectedId === FUSION_MODEL_ID && styles.featuredIconWrapSelected,
+                          ]}
+                        >
+                          <Icon
+                            name="Layers"
+                            size={13}
+                            color={
+                              selectedId === FUSION_MODEL_ID
+                                ? theme.colors.accent
+                                : theme.colors.foregroundMuted
+                            }
+                          />
+                        </View>
+                        <View style={styles.rowTitleCol}>
+                          <View style={styles.rowLabelLine}>
+                            <Text
+                              style={[
+                                styles.rowLabel,
+                                selectedId === FUSION_MODEL_ID && styles.rowLabelSelected,
+                              ]}
+                            >
+                              Fusion
+                            </Text>
+                            {liveModelId === FUSION_MODEL_ID ? (
+                              <View style={styles.liveDot} />
+                            ) : null}
+                          </View>
+                          <Text style={styles.rowSubtleMeta} numberOfLines={1}>
+                            Lead + Sidekick
+                          </Text>
+                        </View>
                       </View>
-                      <Text style={styles.rowBadgeMuted}>
-                        {catalog?.fusion?.leads.length ?? 0} leads
-                      </Text>
+                      <View
+                        style={[
+                          styles.tierPill,
+                          {
+                            backgroundColor: theme.colors.surface2,
+                            borderColor: theme.colors.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[styles.tierPillText, { color: theme.colors.foregroundMuted }]}
+                        >
+                          {catalog?.fusion?.leads.length ?? 0} leads
+                        </Text>
+                      </View>
                     </Pressable>
+                  ) : null}
+
+                  {(showAdaptive || showFusion) &&
+                  (recommendedModels.length > 0 || otherModels.length > 0) ? (
+                    <View style={styles.listDivider} />
                   ) : null}
 
                   {recommendedModels.length > 0 ? (
@@ -924,30 +1584,54 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                   ) : null}
                 </ScrollView>
 
-                <ScrollView style={styles.detailPane}>
+                <ScrollView
+                  style={styles.detailPane}
+                  contentContainerStyle={styles.detailPaneContent}
+                >
                   {isFusionSelected && catalog?.fusion && activeFusionLead ? (
-                    <View>
-                      <Text style={styles.detailTitle}>Fusion</Text>
-                      <Text style={styles.detailSubtitle}>{catalog.fusion.description}</Text>
-                      <View style={styles.metaRow}>
-                        {formatContextLabel(activeFusionLead.maxContextTokens) ? (
-                          <View style={styles.metaBadge}>
-                            <Text style={styles.metaBadgeText}>
-                              {formatContextLabel(activeFusionLead.maxContextTokens)}
+                    <>
+                      <View style={styles.detailHeader}>
+                        <View style={styles.detailTitleRow}>
+                          <View style={styles.detailIconBox}>
+                            <Icon name="Layers" size={16} color={theme.colors.accent} />
+                          </View>
+                          <View style={styles.detailTitleTextCol}>
+                            <View style={styles.detailTitleLine}>
+                              <Text style={styles.detailTitle}>Fusion</Text>
+                              {renderTierPill(activeTierStyle, true)}
+                            </View>
+                            <Text style={styles.detailSubtitle}>
+                              {catalog.fusion.description}
                             </Text>
                           </View>
-                        ) : null}
-                        {activeFusionLead.fixedEffortLabel ? (
-                          <View style={styles.metaBadge}>
-                            <Text style={styles.metaBadgeText}>
-                              Effort fixed: {activeFusionLead.fixedEffortLabel}
-                            </Text>
-                          </View>
-                        ) : null}
+                        </View>
+
+                        <View style={styles.metaRow}>
+                          {formatContextLabel(activeFusionLead.maxContextTokens) ? (
+                            <View style={styles.metaBadge}>
+                              <Icon name="Cpu" size={11} color={theme.colors.foregroundMuted} />
+                              <Text style={styles.metaBadgeText}>
+                                {formatContextLabel(activeFusionLead.maxContextTokens)}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {activeFusionLead.fixedEffortLabel ? (
+                            <View style={styles.metaBadge}>
+                              <Text style={styles.metaBadgeText}>
+                                Effort fixed: {activeFusionLead.fixedEffortLabel}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
                       </View>
 
+                      <View style={styles.detailDivider} />
+
                       <View style={styles.fieldBlock}>
-                        <Text style={styles.fieldLabel}>Lead</Text>
+                        <View style={styles.fieldHeaderRow}>
+                          <Text style={styles.fieldLabel}>Lead Model</Text>
+                          <Text style={styles.fieldHint}>Planning &amp; reasoning</Text>
+                        </View>
                         <View style={styles.chipWrap}>
                           {catalog.fusion.leads.map((lead) => {
                             const active = lead.id === activeFusionLead.id;
@@ -957,9 +1641,15 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                                 accessibilityRole="button"
                                 accessibilityLabel={lead.label}
                                 onPress={() => handleSelectLead(lead.id)}
-                                style={[styles.chip, active && styles.chipSelected]}
+                                style={({ pressed }) => [
+                                  styles.chip,
+                                  active && styles.chipSelected,
+                                  pressed && { opacity: 0.85 },
+                                ]}
                               >
-                                <Text style={[styles.chipText, active && styles.chipTextSelected]}>
+                                <Text
+                                  style={[styles.chipText, active && styles.chipTextSelected]}
+                                >
                                   {lead.label}
                                 </Text>
                               </Pressable>
@@ -970,8 +1660,8 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
 
                       {activeFusionLead.efforts.length > 0 ? (
                         <View style={styles.fieldBlock}>
-                          <Text style={styles.fieldLabel}>Effort</Text>
-                          <View style={styles.chipWrap}>
+                          <Text style={styles.fieldLabel}>Reasoning Effort</Text>
+                          <View style={styles.segmentedTrack}>
                             {activeFusionLead.efforts.map((effort) => {
                               const active = selectedEffort === effort.id;
                               return (
@@ -980,10 +1670,18 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                                   accessibilityRole="button"
                                   accessibilityLabel={effort.label}
                                   onPress={() => setSelectedEffort(effort.id)}
-                                  style={[styles.chip, active && styles.chipSelected]}
+                                  style={({ pressed }) => [
+                                    styles.segmentedItem,
+                                    active && styles.segmentedItemActive,
+                                    pressed && !active && { opacity: 0.8 },
+                                  ]}
                                 >
                                   <Text
-                                    style={[styles.chipText, active && styles.chipTextSelected]}
+                                    style={[
+                                      styles.segmentedText,
+                                      active && styles.segmentedTextActive,
+                                    ]}
+                                    numberOfLines={1}
                                   >
                                     {effort.label}
                                   </Text>
@@ -995,23 +1693,48 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                       ) : null}
 
                       <View style={styles.fieldBlock}>
-                        <Text style={styles.fieldLabel}>Sidekick</Text>
+                        <View style={styles.fieldHeaderRow}>
+                          <Text style={styles.fieldLabel}>Sidekick</Text>
+                          <Text style={styles.fieldHint}>Fast execution</Text>
+                        </View>
                         <View style={styles.chipWrap}>
                           {activeFusionLead.sidekickIds.map((skId) => {
                             const sk = catalog.fusion!.sidekicks.find((s) => s.id === skId);
                             if (!sk) return null;
                             const active = selectedSidekickId === sk.id;
+                            const skTier = getCostTierStyle(sk.costTier, theme);
                             return (
                               <Pressable
                                 key={sk.id}
                                 accessibilityRole="button"
                                 accessibilityLabel={sk.label}
                                 onPress={() => handleSelectSidekick(sk.id)}
-                                style={[styles.chip, active && styles.chipSelected]}
+                                style={({ pressed }) => [
+                                  styles.chip,
+                                  active && styles.chipSelected,
+                                  pressed && { opacity: 0.85 },
+                                ]}
                               >
-                                <Text style={[styles.chipText, active && styles.chipTextSelected]}>
+                                <Text
+                                  style={[styles.chipText, active && styles.chipTextSelected]}
+                                >
                                   {sk.label}
                                 </Text>
+                                {skTier ? (
+                                  <Text
+                                    style={[
+                                      styles.chipTierText,
+                                      {
+                                        color: active
+                                          ? theme.colors.accentForeground
+                                          : skTier.textColor,
+                                        opacity: active ? 0.85 : 1,
+                                      },
+                                    ]}
+                                  >
+                                    {skTier.shortLabel}
+                                  </Text>
+                                ) : null}
                               </Pressable>
                             );
                           })}
@@ -1026,21 +1749,42 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                           if (!nonStandardSpeedOption) return;
                           setSelectedSpeed(isFastOn ? "standard" : nonStandardSpeedOption.id);
                         }}
-                        style={styles.toggleRow}
+                        style={[
+                          styles.toggleCard,
+                          isFastOn && styles.toggleCardActive,
+                          !nonStandardSpeedOption && { opacity: 0.5 },
+                        ]}
                       >
-                        <View style={styles.toggleInfo}>
-                          <Text style={styles.rowLabel}>Fast Mode</Text>
-                          <Text style={styles.detailSubtitle}>
-                            {nonStandardSpeedOption
-                              ? "Higher speed at higher token cost"
-                              : "Unavailable for this Lead + Sidekick pairing"}
-                          </Text>
+                        <View style={styles.toggleLeft}>
+                          <View
+                            style={[
+                              styles.toggleIconWrap,
+                              isFastOn && styles.toggleIconWrapActive,
+                            ]}
+                          >
+                            <Icon
+                              name="Zap"
+                              size={13}
+                              color={isFastOn ? theme.colors.accent : theme.colors.foregroundMuted}
+                            />
+                          </View>
+                          <View style={styles.toggleInfo}>
+                            <Text style={styles.toggleTitle}>Fast Mode</Text>
+                            <Text style={styles.toggleSubtitle} numberOfLines={1}>
+                              {nonStandardSpeedOption
+                                ? buildSpeedPriceComparison({
+                                    standardCostSummary: activeFusionPairing?.standardCostSummary,
+                                    fastCostSummary: activeFusionPairing?.fastCostSummary,
+                                    speedId: "fast",
+                                  })
+                                : "Unavailable for this Lead + Sidekick pairing"}
+                            </Text>
+                          </View>
                         </View>
                         <View
                           style={[
                             styles.toggleTrack,
                             isFastOn && styles.toggleTrackActive,
-                            !nonStandardSpeedOption && { opacity: 0.4 },
                           ]}
                         >
                           <View
@@ -1049,64 +1793,66 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                         </View>
                       </Pressable>
 
-                      {costBreakdown ? (
-                        <View style={styles.costSection}>
-                          <Text style={styles.fieldLabel}>Cost</Text>
-                          <View style={styles.costGrid}>
-                            {costBreakdown.primary.map((cell) => (
-                              <View key={cell.label} style={styles.costCell}>
-                                <Text style={styles.costLabel}>{cell.label}</Text>
-                                <Text style={styles.costValue}>{cell.value}</Text>
-                              </View>
-                            ))}
+                      {renderPricingCard()}
+                    </>
+                  ) : activeSingle ? (
+                    <>
+                      <View style={styles.detailHeader}>
+                        <View style={styles.detailTitleRow}>
+                          <View style={styles.detailIconBox}>
+                            <Icon
+                              name={activeSingle.id === ADAPTIVE_MODEL_ID ? "Sparkles" : "Cpu"}
+                              size={16}
+                              color={theme.colors.accent}
+                            />
                           </View>
-                          {costBreakdown.sidekick.length > 0 ? (
-                            <View style={styles.costGrid}>
-                              {costBreakdown.sidekick.map((cell) => (
-                                <View key={cell.label} style={styles.costCell}>
-                                  <Text style={styles.costLabel}>{cell.label}</Text>
-                                  <Text style={styles.costValue}>{cell.value}</Text>
-                                </View>
-                              ))}
+                          <View style={styles.detailTitleTextCol}>
+                            <View style={styles.detailTitleLine}>
+                              <Text style={styles.detailTitle} numberOfLines={1}>
+                                {activeSingle.label}
+                              </Text>
+                              {renderTierPill(activeTierStyle, true)}
+                            </View>
+                            {activeSingle.description ? (
+                              <Text style={styles.detailSubtitle}>
+                                {activeSingle.description}
+                              </Text>
+                            ) : null}
+                          </View>
+                        </View>
+
+                        <View style={styles.metaRow}>
+                          {formatContextLabel(activeSingle.maxContextTokens) ? (
+                            <View style={styles.metaBadge}>
+                              <Icon name="Cpu" size={11} color={theme.colors.foregroundMuted} />
+                              <Text style={styles.metaBadgeText}>
+                                {formatContextLabel(activeSingle.maxContextTokens)}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {activeSingle.isNew ? (
+                            <View style={styles.metaBadge}>
+                              <Text style={[styles.metaBadgeText, { color: theme.colors.accent }]}>
+                                New
+                              </Text>
+                            </View>
+                          ) : null}
+                          {activeSingle.isBeta ? (
+                            <View style={styles.metaBadge}>
+                              <Text style={[styles.metaBadgeText, { color: theme.colors.accent }]}>
+                                Beta
+                              </Text>
                             </View>
                           ) : null}
                         </View>
-                      ) : null}
-                    </View>
-                  ) : activeSingle ? (
-                    <View>
-                      <Text style={styles.detailTitle}>{activeSingle.label}</Text>
-                      {activeSingle.description ? (
-                        <Text style={styles.detailSubtitle}>{activeSingle.description}</Text>
-                      ) : null}
-                      <View style={styles.metaRow}>
-                        {formatContextLabel(activeSingle.maxContextTokens) ? (
-                          <View style={styles.metaBadge}>
-                            <Text style={styles.metaBadgeText}>
-                              {formatContextLabel(activeSingle.maxContextTokens)}
-                            </Text>
-                          </View>
-                        ) : null}
-                        {activeSingle.costTier ? (
-                          <View style={styles.metaBadge}>
-                            <Text
-                              style={[
-                                styles.metaBadgeText,
-                                activeSingle.costTier.toLowerCase() === "free" && {
-                                  color: theme.colors.statusSuccess,
-                                },
-                              ]}
-                            >
-                              {activeSingle.costTier}
-                            </Text>
-                          </View>
-                        ) : null}
                       </View>
+
+                      <View style={styles.detailDivider} />
 
                       {activeSingle.efforts.length > 0 ? (
                         <View style={styles.fieldBlock}>
-                          <Text style={styles.fieldLabel}>Effort</Text>
-                          <View style={styles.chipWrap}>
+                          <Text style={styles.fieldLabel}>Reasoning Effort</Text>
+                          <View style={styles.segmentedTrack}>
                             {activeSingle.efforts.map((effort) => {
                               const active = selectedEffort === effort.id;
                               return (
@@ -1115,10 +1861,18 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                                   accessibilityRole="button"
                                   accessibilityLabel={effort.label}
                                   onPress={() => setSelectedEffort(effort.id)}
-                                  style={[styles.chip, active && styles.chipSelected]}
+                                  style={({ pressed }) => [
+                                    styles.segmentedItem,
+                                    active && styles.segmentedItemActive,
+                                    pressed && !active && { opacity: 0.8 },
+                                  ]}
                                 >
                                   <Text
-                                    style={[styles.chipText, active && styles.chipTextSelected]}
+                                    style={[
+                                      styles.segmentedText,
+                                      active && styles.segmentedTextActive,
+                                    ]}
+                                    numberOfLines={1}
                                   >
                                     {effort.label}
                                   </Text>
@@ -1128,9 +1882,10 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                           </View>
                         </View>
                       ) : (
-                        <View style={styles.fieldBlock}>
+                        <View style={styles.infoStrip}>
+                          <Icon name="Sparkles" size={13} color={theme.colors.foregroundMuted} />
                           <Text style={styles.detailSubtitle}>
-                            This model uses automatic or fixed reasoning effort.
+                            Automatic or fixed reasoning effort
                           </Text>
                         </View>
                       )}
@@ -1142,21 +1897,41 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                           onPress={() =>
                             setSelectedSpeed(isFastOn ? "standard" : nonStandardSpeedOption.id)
                           }
-                          style={styles.toggleRow}
+                          style={[styles.toggleCard, isFastOn && styles.toggleCardActive]}
                         >
-                          <View style={styles.toggleInfo}>
-                            <Text style={styles.rowLabel}>
-                              {nonStandardSpeedOption.id === "ultrafast"
-                                ? "Ultrafast Mode"
-                                : "Fast Mode"}
-                            </Text>
-                            <Text style={styles.detailSubtitle}>
-                              {nonStandardSpeedOption.id === "ultrafast"
-                                ? "Switch between Standard and Ultrafast inference"
-                                : "Higher speed at higher token cost"}
-                            </Text>
+                          <View style={styles.toggleLeft}>
+                            <View
+                              style={[
+                                styles.toggleIconWrap,
+                                isFastOn && styles.toggleIconWrapActive,
+                              ]}
+                            >
+                              <Icon
+                                name="Zap"
+                                size={13}
+                                color={isFastOn ? theme.colors.accent : theme.colors.foregroundMuted}
+                              />
+                            </View>
+                            <View style={styles.toggleInfo}>
+                              <Text style={styles.toggleTitle}>
+                                {nonStandardSpeedOption.id === "ultrafast"
+                                  ? "Ultrafast Mode"
+                                  : "Fast Mode"}
+                              </Text>
+                              <Text style={styles.toggleSubtitle} numberOfLines={1}>
+                                {buildSpeedPriceComparison({
+                                  standardCostSummary: activeSingle.standardCostSummary,
+                                  fastCostSummary: activeSingle.fastCostSummary,
+                                  standardIsFree:
+                                    activeSingle.costTier?.toLowerCase() === "free",
+                                  speedId: nonStandardSpeedOption.id,
+                                })}
+                              </Text>
+                            </View>
                           </View>
-                          <View style={[styles.toggleTrack, isFastOn && styles.toggleTrackActive]}>
+                          <View
+                            style={[styles.toggleTrack, isFastOn && styles.toggleTrackActive]}
+                          >
                             <View
                               style={[styles.toggleThumb, isFastOn && styles.toggleThumbActive]}
                             />
@@ -1164,20 +1939,8 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                         </Pressable>
                       ) : null}
 
-                      {costBreakdown ? (
-                        <View style={styles.costSection}>
-                          <Text style={styles.fieldLabel}>Cost</Text>
-                          <View style={styles.costGrid}>
-                            {costBreakdown.primary.map((cell) => (
-                              <View key={cell.label} style={styles.costCell}>
-                                <Text style={styles.costLabel}>{cell.label}</Text>
-                                <Text style={styles.costValue}>{cell.value}</Text>
-                              </View>
-                            ))}
-                          </View>
-                        </View>
-                      ) : null}
-                    </View>
+                      {renderPricingCard()}
+                    </>
                   ) : (
                     <Text style={styles.emptyText}>Select a model family on the left.</Text>
                   )}
@@ -1186,26 +1949,40 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
             )}
 
             <View style={styles.footerRow}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Cancel"
-                onPress={() => setOpen(false)}
-                style={styles.cancelButton}
-              >
-                <Text style={styles.cancelText}>Cancel</Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={applySummary}
-                disabled={applying || !catalog}
-                onPress={handleApply}
-                style={[
-                  styles.applyButton,
-                  (applying || !catalog) && styles.applyButtonDisabled,
-                ]}
-              >
-                <Text style={styles.applyText}>{applySummary}</Text>
-              </Pressable>
+              {!layout.compact ? (
+                <View style={styles.footerSummary}>
+                  <Text style={styles.footerSummaryText} numberOfLines={1}>
+                    {selectionSummary}
+                  </Text>
+                  {renderTierPill(activeTierStyle, false)}
+                </View>
+              ) : (
+                <View style={styles.footerSummary} />
+              )}
+              <View style={styles.footerButtons}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel"
+                  onPress={() => setOpen(false)}
+                  style={({ pressed }) => [styles.cancelButton, pressed && { opacity: 0.8 }]}
+                >
+                  <Text style={styles.cancelText}>Cancel</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={selectionSummary}
+                  disabled={applying || !catalog}
+                  onPress={handleApply}
+                  style={({ pressed }) => [
+                    styles.applyButton,
+                    (applying || !catalog) && styles.applyButtonDisabled,
+                    pressed && !applying && catalog && { opacity: 0.88 },
+                  ]}
+                >
+                  <Icon name="Check" size={14} color={theme.colors.accentForeground} />
+                  <Text style={styles.applyText}>{applyButtonLabel}</Text>
+                </Pressable>
+              </View>
             </View>
           </View>
         </Modal.Content>

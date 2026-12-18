@@ -6,10 +6,15 @@ import {
 } from "@getpaseo/plugin/server/acp";
 import type {
   ProviderConfigState,
+  ProviderConnection,
+  ProviderEvent,
   ProviderInstallationLaunch,
   ProviderLaunch,
+  ProviderMetric,
+  ProviderPersistence,
   ProviderRegistration,
   ProviderSetting,
+  ProviderUsage,
 } from "@getpaseo/plugin/server/provider";
 import {
   DEVIN_PROVIDER_ID,
@@ -19,6 +24,20 @@ import {
   OPTION_SPEED,
   type DevinUiCatalog,
 } from "../shared/catalog.js";
+import {
+  buildPricingIndex,
+  buildSessionMetrics,
+  buildTurnMetrics,
+  computeTokensCostUsd,
+  diffSessionCostSnapshots,
+  preloadNodeSqlite,
+  readDevinSessionCostSnapshotSync,
+  resolveModelDisplayGroup,
+  resolveModelPricing,
+  roundUsd,
+  type ModelPricingIndex,
+  type SessionCostSnapshot,
+} from "./cost.js";
 import {
   buildDevinCatalogIndex,
   devinCliModelsOutputSchema,
@@ -461,10 +480,367 @@ async function readDevinAuthStatus(
   }
 }
 
+interface SessionCostTracker {
+  nativeSessionId?: string;
+  activeModelId?: string;
+  activeLeadId?: string;
+  activeSpeed?: string;
+  lastSnapshot: SessionCostSnapshot | null;
+  turnStartSnapshot: SessionCostSnapshot | null;
+  lastUsage?: ProviderUsage;
+  lastMetricsKey?: string;
+  lastFallbackUsageKey?: string;
+  fallback: {
+    inputTokens: number;
+    cachedInputTokens: number;
+    outputTokens: number;
+    totalCostUsd: number;
+    messageCount: number;
+    allFree: boolean;
+    hasKnownPricing: boolean;
+    modelKey?: string;
+    modelLabel?: string;
+  };
+}
+
+function extractNativeSessionId(persistence?: ProviderPersistence): string | undefined {
+  if (!persistence || typeof persistence.data !== "object" || persistence.data === null) {
+    return undefined;
+  }
+  const raw = (persistence.data as Record<string, unknown>).sessionId;
+  return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : undefined;
+}
+
+function createEmptyCostTracker(): SessionCostTracker {
+  return {
+    lastSnapshot: null,
+    turnStartSnapshot: null,
+    fallback: {
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+      totalCostUsd: 0,
+      messageCount: 0,
+      allFree: true,
+      hasKnownPricing: false,
+    },
+  };
+}
+
+function fallbackSnapshotFrom(tracker: SessionCostTracker): SessionCostSnapshot | null {
+  const fb = tracker.fallback;
+  if (
+    fb.messageCount === 0 &&
+    fb.inputTokens === 0 &&
+    fb.cachedInputTokens === 0 &&
+    fb.outputTokens === 0 &&
+    fb.totalCostUsd === 0
+  ) {
+    return null;
+  }
+  return {
+    totalCostUsd: roundUsd(fb.totalCostUsd),
+    inputTokens: fb.inputTokens,
+    cachedInputTokens: fb.cachedInputTokens,
+    outputTokens: fb.outputTokens,
+    messageCount: fb.messageCount,
+    allFree: fb.hasKnownPricing && fb.allFree && roundUsd(fb.totalCostUsd) === 0,
+    hasKnownPricing: fb.hasKnownPricing,
+    byModel:
+      fb.modelKey && fb.modelLabel
+        ? [
+            {
+              modelKey: fb.modelKey,
+              label: fb.modelLabel,
+              inputTokens: fb.inputTokens,
+              cachedInputTokens: fb.cachedInputTokens,
+              outputTokens: fb.outputTokens,
+              messageCount: fb.messageCount,
+              costUsd: roundUsd(fb.totalCostUsd),
+              isFree: fb.hasKnownPricing && fb.allFree && roundUsd(fb.totalCostUsd) === 0,
+              priced: fb.hasKnownPricing,
+            },
+          ]
+        : [],
+  };
+}
+
+function mergeTurnMetrics(
+  existing: readonly ProviderMetric[] | undefined,
+  extra: readonly ProviderMetric[] | undefined,
+): readonly ProviderMetric[] | undefined {
+  if (!extra || extra.length === 0) return existing;
+  if (!existing || existing.length === 0) return extra;
+  const existingLabels = new Set(existing.map((m) => m.label.toLowerCase()));
+  const merged = [...existing];
+  for (const metric of extra) {
+    if (!existingLabels.has(metric.label.toLowerCase())) {
+      merged.push(metric);
+    }
+  }
+  return merged;
+}
+
+export function wrapConnectionWithCostTracking(
+  connection: ProviderConnection,
+  options: {
+    supportsSessionMetrics: boolean;
+    getPricingIndex: () => ModelPricingIndex;
+    readSessionSnapshot?: (
+      nativeSessionId: string,
+      pricingIndex: ModelPricingIndex,
+    ) => SessionCostSnapshot | null;
+  },
+): ProviderConnection {
+  const readSnapshot =
+    options.readSessionSnapshot ??
+    ((nativeSessionId, pricingIndex) =>
+      readDevinSessionCostSnapshotSync({ sessionId: nativeSessionId, pricingIndex }));
+
+  const capabilities =
+    options.supportsSessionMetrics && !connection.capabilities.includes("session.metrics")
+      ? [...connection.capabilities, "session.metrics"]
+      : connection.capabilities;
+
+  const trackers = new Map<string, SessionCostTracker>();
+
+  function trackerFor(sessionId: string): SessionCostTracker {
+    let tracker = trackers.get(sessionId);
+    if (!tracker) {
+      tracker = createEmptyCostTracker();
+      trackers.set(sessionId, tracker);
+    }
+    return tracker;
+  }
+
+  function resolveSnapshot(tracker: SessionCostTracker): SessionCostSnapshot | null {
+    const pricingIndex = options.getPricingIndex();
+    if (tracker.nativeSessionId) {
+      const dbSnapshot = readSnapshot(tracker.nativeSessionId, pricingIndex);
+      if (dbSnapshot && dbSnapshot.messageCount > 0) {
+        return dbSnapshot;
+      }
+    }
+    return fallbackSnapshotFrom(tracker);
+  }
+
+  function emitSessionMetricsIfChanged(
+    listener: (event: ProviderEvent) => void,
+    sessionId: string,
+    tracker: SessionCostTracker,
+    snapshot: SessionCostSnapshot | null,
+  ): void {
+    if (!options.supportsSessionMetrics || !snapshot) return;
+    const metrics = buildSessionMetrics(snapshot);
+    if (metrics.length === 0) return;
+    const key = JSON.stringify(metrics);
+    if (tracker.lastMetricsKey === key) return;
+    tracker.lastMetricsKey = key;
+    listener({
+      type: "session.metrics",
+      sessionId,
+      metrics,
+    });
+  }
+
+  return {
+    version: connection.version,
+    capabilities,
+    send(input) {
+      return connection.send(input);
+    },
+    close() {
+      trackers.clear();
+      return connection.close();
+    },
+    onEvent(listener) {
+      return connection.onEvent((event) => {
+        if (event.type === "session.opened") {
+          const tracker = trackerFor(event.sessionId);
+          tracker.nativeSessionId = extractNativeSessionId(event.persistence);
+          const nextCaps =
+            options.supportsSessionMetrics && !event.capabilities.includes("session.metrics")
+              ? [...event.capabilities, "session.metrics"]
+              : event.capabilities;
+          listener(nextCaps === event.capabilities ? event : { ...event, capabilities: nextCaps });
+
+          const snapshot = resolveSnapshot(tracker);
+          if (snapshot) {
+            tracker.lastSnapshot = snapshot;
+            emitSessionMetricsIfChanged(listener, event.sessionId, tracker, snapshot);
+          }
+          return;
+        }
+
+        if (event.type === "session.persistence") {
+          const tracker = trackerFor(event.sessionId);
+          tracker.nativeSessionId = extractNativeSessionId(event.persistence) ?? tracker.nativeSessionId;
+          listener(event);
+          return;
+        }
+
+        if (event.type === "session.config") {
+          const tracker = trackerFor(event.sessionId);
+          tracker.activeModelId = event.config.model;
+          const leadSetting = event.config.settings?.find((s) => s.id === OPTION_FUSION_LEAD);
+          if (leadSetting && typeof leadSetting.value === "string") {
+            tracker.activeLeadId = leadSetting.value;
+          }
+          const speedSetting = event.config.settings?.find((s) => s.id === OPTION_SPEED);
+          if (speedSetting && typeof speedSetting.value === "string") {
+            tracker.activeSpeed = speedSetting.value;
+          }
+          listener(event);
+          return;
+        }
+
+        if (event.type === "session.usage") {
+          const tracker = trackerFor(event.sessionId);
+          const pricingIndex = options.getPricingIndex();
+          let snapshot = tracker.nativeSessionId
+            ? readSnapshot(tracker.nativeSessionId, pricingIndex)
+            : null;
+          if (snapshot && snapshot.messageCount === 0) {
+            snapshot = null;
+          }
+
+          // Fallback accumulator when local sessions.db has no record (e.g. cloud sessions)
+          if (!snapshot && event.turnId) {
+            const inTok = event.usage.inputTokens ?? 0;
+            const cachedTok = event.usage.cachedInputTokens ?? 0;
+            const outTok = event.usage.outputTokens ?? 0;
+            const usageKey = `${event.turnId}|${inTok}|${cachedTok}|${outTok}`;
+            if ((inTok > 0 || cachedTok > 0 || outTok > 0) && tracker.lastFallbackUsageKey !== usageKey) {
+              tracker.lastFallbackUsageKey = usageKey;
+              const effectiveModel =
+                tracker.activeModelId === FUSION_MODEL_ID
+                  ? tracker.activeLeadId ?? ""
+                  : tracker.activeModelId ?? "";
+              const pricing = effectiveModel
+                ? resolveModelPricing(pricingIndex, effectiveModel, tracker.activeSpeed)
+                : null;
+              const uncachedIn = Math.max(0, inTok - cachedTok);
+              const deltaUsd = pricing
+                ? computeTokensCostUsd(
+                    { inputTokens: uncachedIn, cachedInputTokens: cachedTok, outputTokens: outTok },
+                    pricing,
+                  )
+                : 0;
+              tracker.fallback.inputTokens += uncachedIn;
+              tracker.fallback.cachedInputTokens += cachedTok;
+              tracker.fallback.outputTokens += outTok;
+              tracker.fallback.totalCostUsd = roundUsd(tracker.fallback.totalCostUsd + deltaUsd);
+              tracker.fallback.messageCount += 1;
+              if (pricing) {
+                tracker.fallback.hasKnownPricing = true;
+                if (!pricing.isFree) tracker.fallback.allFree = false;
+              }
+              if (effectiveModel) {
+                const group = resolveModelDisplayGroup(pricingIndex, effectiveModel);
+                tracker.fallback.modelKey = group.key;
+                tracker.fallback.modelLabel = group.label;
+              }
+            }
+            snapshot = fallbackSnapshotFrom(tracker);
+          }
+
+          const hasUpstreamCost =
+            typeof event.usage.totalCostUsd === "number" &&
+            Number.isFinite(event.usage.totalCostUsd) &&
+            event.usage.totalCostUsd > 0;
+          const totalCostUsd = hasUpstreamCost
+            ? event.usage.totalCostUsd
+            : snapshot?.hasKnownPricing
+              ? snapshot.totalCostUsd
+              : event.usage.totalCostUsd;
+
+          const enrichedUsage: ProviderUsage =
+            totalCostUsd !== undefined ? { ...event.usage, totalCostUsd } : event.usage;
+          tracker.lastUsage = enrichedUsage;
+          if (snapshot) {
+            tracker.lastSnapshot = snapshot;
+          }
+
+          listener(
+            enrichedUsage === event.usage ? event : { ...event, usage: enrichedUsage },
+          );
+          emitSessionMetricsIfChanged(listener, event.sessionId, tracker, snapshot);
+          return;
+        }
+
+        if (event.type === "session.turn") {
+          const tracker = trackerFor(event.sessionId);
+          if (event.state === "started") {
+            tracker.turnStartSnapshot = resolveSnapshot(tracker) ?? tracker.lastSnapshot;
+            listener(event);
+            return;
+          }
+
+          if (event.state === "completed") {
+            const afterSnapshot = resolveSnapshot(tracker);
+            const delta = diffSessionCostSnapshots(tracker.turnStartSnapshot, afterSnapshot);
+            const turnMetrics = buildTurnMetrics(delta);
+            tracker.turnStartSnapshot = null;
+            if (afterSnapshot) {
+              tracker.lastSnapshot = afterSnapshot;
+            }
+            const mergedMetrics = mergeTurnMetrics(event.metrics, turnMetrics);
+            listener(
+              mergedMetrics !== event.metrics ? { ...event, metrics: mergedMetrics } : event,
+            );
+
+            if (
+              afterSnapshot?.hasKnownPricing &&
+              tracker.lastUsage &&
+              tracker.lastUsage.totalCostUsd !== afterSnapshot.totalCostUsd
+            ) {
+              tracker.lastUsage = {
+                ...tracker.lastUsage,
+                totalCostUsd: afterSnapshot.totalCostUsd,
+              };
+              listener({
+                type: "session.usage",
+                sessionId: event.sessionId,
+                turnId: event.turnId,
+                usage: tracker.lastUsage,
+              });
+            }
+            emitSessionMetricsIfChanged(listener, event.sessionId, tracker, afterSnapshot);
+            return;
+          }
+
+          tracker.turnStartSnapshot = null;
+          listener(event);
+          return;
+        }
+
+        if (event.type === "session.closed") {
+          trackers.delete(event.sessionId);
+          listener(event);
+          return;
+        }
+
+        listener(event);
+      });
+    },
+  };
+}
+
 export function createDevinProviderController(): DevinProviderController {
   const cliLoader = createCliModelsLoader();
   let cachedIndex: DevinCatalogIndex | null = null;
+  let cachedPricingCli: DevinCliModelsOutput | null = null;
+  let cachedPricingIndex: ModelPricingIndex = buildPricingIndex(null);
   let lastLaunch: ProviderLaunch | undefined;
+
+  function getPricingIndex(): ModelPricingIndex {
+    const cli = cliLoader.getCached();
+    if (cli && cli !== cachedPricingCli) {
+      cachedPricingCli = cli;
+      cachedPricingIndex = buildPricingIndex(cli);
+    }
+    return cachedPricingIndex;
+  }
 
   const transformer = createDevinTransformer({
     cliLoader,
@@ -488,11 +864,33 @@ export function createDevinProviderController(): DevinProviderController {
   const registration: ProviderRegistration = {
     ...acpProvider,
     docsUrl: DEVIN_DOCS_URL,
-    connect(request) {
+    async connect(request) {
       if (request.launch) {
         lastLaunch = request.launch;
       }
-      return acpProvider.connect(request);
+      const warmPricing = cliLoader.getCached()
+        ? Promise.resolve()
+        : Promise.race([
+            cliLoader
+              .load({ launch: request.launch })
+              .then((cli) => {
+                if (cli) {
+                  cachedPricingCli = cli;
+                  cachedPricingIndex = buildPricingIndex(cli);
+                }
+              })
+              .catch(() => undefined),
+            new Promise<void>((resolve) => setTimeout(resolve, 1_200)),
+          ]);
+      const [, connection] = await Promise.all([
+        preloadNodeSqlite(),
+        acpProvider.connect(request),
+        warmPricing,
+      ]);
+      return wrapConnectionWithCostTracking(connection, {
+        supportsSessionMetrics: request.capabilities.includes("session.metrics"),
+        getPricingIndex,
+      });
     },
     installation: {
       installUrl: DEVIN_DOCS_URL,

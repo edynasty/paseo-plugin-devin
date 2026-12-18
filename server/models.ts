@@ -332,6 +332,8 @@ export function buildDevinCatalogIndex(input: {
     const track = parseNonFusionTrack(option.id);
     const effortsSet = new Set<EffortId>();
     const speedsSet = new Set<"standard" | "fast" | "ultrafast">(["standard"]);
+    let standardCostTier = cliMatch?.variant.cost_tier;
+    let fastCostTier: string | undefined;
     let standardCostSummary = cliMatch?.variant.cost_summary;
     let fastCostSummary: string | undefined;
     let hasBareUnlabeledVariant = false;
@@ -341,11 +343,17 @@ export function buildDevinCatalogIndex(input: {
         const candidate = parseNonFusionTrack(variant.model_uid);
         if (candidate.trackKey !== track.trackKey) continue;
         speedsSet.add(candidate.speed);
-        if (candidate.speed === "standard" && !standardCostSummary && variant.cost_summary) {
-          standardCostSummary = variant.cost_summary;
+        if (candidate.speed === "standard") {
+          if (!standardCostTier && variant.cost_tier) standardCostTier = variant.cost_tier;
+          if (!standardCostSummary && variant.cost_summary) {
+            standardCostSummary = variant.cost_summary;
+          }
         }
-        if (candidate.speed !== "standard" && !fastCostSummary && variant.cost_summary) {
-          fastCostSummary = variant.cost_summary;
+        if (candidate.speed !== "standard") {
+          if (!fastCostTier && variant.cost_tier) fastCostTier = variant.cost_tier;
+          if (!fastCostSummary && variant.cost_summary) {
+            fastCostSummary = variant.cost_summary;
+          }
         }
         if (candidate.effort) {
           effortsSet.add(candidate.effort);
@@ -390,7 +398,8 @@ export function buildDevinCatalogIndex(input: {
       description: cliMatch?.variant.description,
       section,
       maxContextTokens: cliMatch?.variant.max_context_tokens,
-      costTier: cliMatch?.variant.cost_tier,
+      costTier: standardCostTier,
+      fastCostTier,
       standardCostSummary,
       fastCostSummary,
       efforts,
@@ -526,8 +535,12 @@ function buildFusionCatalog(input: {
       supportsFast: boolean;
       standardCostByEffort: Map<string, string>;
       fastCostByEffort: Map<string, string>;
+      standardTierByEffort: Map<string, string>;
+      fastTierByEffort: Map<string, string>;
       anyStandardCost?: string;
       anyFastCost?: string;
+      anyStandardTier?: string;
+      anyFastTier?: string;
     }
   >();
 
@@ -551,6 +564,8 @@ function buildFusionCatalog(input: {
           supportsFast: false,
           standardCostByEffort: new Map(),
           fastCostByEffort: new Map(),
+          standardTierByEffort: new Map(),
+          fastTierByEffort: new Map(),
         };
         cliVariantsByPair.set(key, bucket);
       }
@@ -561,10 +576,22 @@ function buildFusionCatalog(input: {
           bucket.anyFastCost ??= variant.cost_summary;
           if (parsed.leadEffort) bucket.fastCostByEffort.set(parsed.leadEffort, variant.cost_summary);
         }
-      } else if (variant.cost_summary) {
-        bucket.anyStandardCost ??= variant.cost_summary;
-        if (parsed.leadEffort) {
-          bucket.standardCostByEffort.set(parsed.leadEffort, variant.cost_summary);
+        if (variant.cost_tier) {
+          bucket.anyFastTier ??= variant.cost_tier;
+          if (parsed.leadEffort) bucket.fastTierByEffort.set(parsed.leadEffort, variant.cost_tier);
+        }
+      } else {
+        if (variant.cost_summary) {
+          bucket.anyStandardCost ??= variant.cost_summary;
+          if (parsed.leadEffort) {
+            bucket.standardCostByEffort.set(parsed.leadEffort, variant.cost_summary);
+          }
+        }
+        if (variant.cost_tier) {
+          bucket.anyStandardTier ??= variant.cost_tier;
+          if (parsed.leadEffort) {
+            bucket.standardTierByEffort.set(parsed.leadEffort, variant.cost_tier);
+          }
         }
       }
     }
@@ -576,6 +603,7 @@ function buildFusionCatalog(input: {
     {
       label: string;
       maxContextTokens?: number;
+      costTier?: string;
       efforts: Set<EffortId>;
       defaultEffort?: EffortId;
       sidekickIds: string[];
@@ -595,6 +623,7 @@ function buildFusionCatalog(input: {
     const leadLabel =
       leadFamily?.family_label ?? parsedName.leadLabel ?? humanizeSlug(leadId);
     const leadContext = leadFamily?.variants[0]?.max_context_tokens;
+    const leadCostTier = leadFamily?.variants[0]?.cost_tier;
 
     let leadEntry = leadMeta.get(leadId);
     if (!leadEntry) {
@@ -602,6 +631,7 @@ function buildFusionCatalog(input: {
       leadEntry = {
         label: leadLabel,
         maxContextTokens: leadContext,
+        costTier: leadCostTier,
         efforts: new Set<EffortId>(),
         defaultEffort: leadEffort,
         sidekickIds: [],
@@ -640,6 +670,16 @@ function buildFusionCatalog(input: {
       sidekickId,
       acpModelId: option.id,
       supportsFast: pairCli?.supportsFast ?? false,
+      standardCostTier:
+        (leadEffort ? pairCli?.standardTierByEffort.get(leadEffort) : undefined) ??
+        pairCli?.anyStandardTier ??
+        acpVariant?.cost_tier ??
+        leadCostTier,
+      fastCostTier:
+        (leadEffort ? pairCli?.fastTierByEffort.get(leadEffort) : undefined) ??
+        pairCli?.anyFastTier ??
+        acpVariant?.cost_tier ??
+        leadCostTier,
       standardCostSummary:
         (leadEffort ? pairCli?.standardCostByEffort.get(leadEffort) : undefined) ??
         pairCli?.anyStandardCost ??
@@ -661,6 +701,7 @@ function buildFusionCatalog(input: {
       id: leadId,
       label: entry.label,
       maxContextTokens: entry.maxContextTokens,
+      costTier: entry.costTier,
       efforts: ordered,
       defaultEffort:
         ordered.length > 0
