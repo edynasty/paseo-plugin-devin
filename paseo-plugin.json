@@ -1,7 +1,7 @@
 {
   "id": "devin-provider",
   "name": "Devin",
-  "description": "Devin CLI ACP provider with Devin-aligned model families, per-model effort levels, Speed, and Fusion Lead/Sidekick switching.",
+  "description": "Devin CLI ACP provider with live session and per-turn cost tracking, Devin.app-styled model picker, per-model effort levels, Speed, and Fusion Lead/Sidekick switching.",
   "icon": "assets/icon.png",
   "media": [
     "assets/screenshot.png"
@@ -9,7 +9,7 @@
   "translations": {
     "zh-CN": {
       "name": "Devin",
-      "description": "基于 ACP 的 Devin CLI Provider，按 Devin 原生体验对齐模型分组、分模型思考档位、Fast Mode 与 Fusion 主副模型切换。"
+      "description": "基于 ACP 的 Devin CLI Provider，支持会话与单轮实时 Cost 统计、Devin.app 风格模型选择弹窗、分模型思考档位、Fast Mode 与 Fusion 主副模型切换。"
     }
   },
   "requirements": {
