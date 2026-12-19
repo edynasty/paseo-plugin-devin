@@ -241,6 +241,25 @@ describe("buildDevinCatalogIndex", () => {
     assert.equal(swePairing?.supportsFast, false);
   });
 
+  it("strips baked-in default effort words from multi-effort single model labels", () => {
+    const index = buildDevinCatalogIndex({
+      acpModels: [
+        { id: "swe-2-1-medium", label: "SWE-2.1 Medium" },
+        { id: "gpt-6-2-astra-medium", label: "GPT-6.2 Astra Medium Thinking" },
+        { id: "glm-5-2-1m", label: "GLM-5.2 High 1M" },
+        { id: "gemini-4-neon-high", label: "Gemini 4 Neon High" },
+      ],
+      acpDefaultModel: "swe-2-1-medium",
+      cliModels: SAMPLE_CLI_MODELS,
+    });
+
+    assert.equal(index.singleById.get("swe-2-1-medium")?.label, "SWE-2.1");
+    assert.equal(index.singleById.get("gpt-6-2-astra-medium")?.label, "GPT-6.2 Astra");
+    assert.equal(index.singleById.get("glm-5-2-1m")?.label, "GLM-5.2 1M");
+    // Fixed single-effort models keep their effort suffix since effort is not selectable.
+    assert.equal(index.singleById.get("gemini-4-neon-high")?.label, "Gemini 4 Neon High");
+  });
+
   it("parses native Fusion IDs and formats context windows", () => {
     assert.deepEqual(
       parseFusionNativeModelId("fusion-gpt-6-2-astra-high-sidekick-claude-haiku-5-5-medium"),

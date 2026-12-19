@@ -209,10 +209,24 @@ export function formatContextWindow(tokens?: number): string | undefined {
   return `${tokens}`;
 }
 
-function cleanSingleModelLabel(acpLabel: string, uid: string): string {
+function cleanSingleModelLabel(
+  acpLabel: string,
+  uid: string,
+  hasSelectableEfforts: boolean,
+): string {
   // Devin ACP exposes GLM-5.2 with "High" baked into its base label even though effort is selectable.
   if (uid === "glm-5-2" && acpLabel === "GLM-5.2 High") return "GLM-5.2";
   if (uid === "glm-5-2-1m" && acpLabel === "GLM-5.2 High 1M") return "GLM-5.2 1M";
+  if (hasSelectableEfforts) {
+    // Strip baked-in default effort words (e.g. "SWE-2.1 Medium" -> "SWE-2.1",
+    // "SWE-2 Medium Priority" -> "SWE-2 Priority", "GPT-6.3 Astra Medium Thinking" -> "GPT-6.3 Astra")
+    return acpLabel
+      .replace(
+        /\s+(?:No\s+Thinking|(?:None|Minimal|Low|Medium|High|XHigh|Max)(?:\s+Thinking)?)(?=\s+(?:Priority|Fast|Ultrafast|1M)$|$)/i,
+        "",
+      )
+      .trim();
+  }
   return acpLabel;
 }
 
@@ -382,7 +396,7 @@ export function buildDevinCatalogIndex(input: {
           : efforts[0].id
         : undefined;
     const speeds = buildSpeedOptions(speedsSet);
-    const cleanLabel = cleanSingleModelLabel(option.label, option.id);
+    const cleanLabel = cleanSingleModelLabel(option.label, option.id, efforts.length >= 2);
     const nonAdaptiveCount = singleModels.filter((m) => m.id !== ADAPTIVE_MODEL_ID).length;
     const section: DevinSingleModel["section"] =
       option.id === ADAPTIVE_MODEL_ID
