@@ -679,7 +679,8 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
       },
       modalContent: {
         flex: layout.compact ? undefined : 1,
-        padding: 12,
+        paddingHorizontal: 10,
+        paddingVertical: 10,
         gap: 8,
       },
       body: {
@@ -734,7 +735,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         overflow: "hidden" as const,
       },
       listPane: {
-        flex: layout.compact ? undefined : 0.9,
+        flex: layout.compact ? undefined : 0.95,
         minHeight: 0,
         maxHeight: layout.compact ? 210 : undefined,
         backgroundColor: theme.colors.surface0,
@@ -746,12 +747,12 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         paddingVertical: 5,
       },
       detailPane: {
-        flex: layout.compact ? undefined : 1.2,
+        flex: layout.compact ? undefined : 1.15,
         minHeight: 0,
         backgroundColor: theme.colors.surface1,
       },
       detailPaneContent: {
-        padding: 12,
+        padding: 10,
         gap: 10,
       },
       listDivider: {
@@ -776,12 +777,12 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         justifyContent: "space-between" as const,
         marginHorizontal: 4,
         marginVertical: 1,
-        paddingHorizontal: 8,
+        paddingHorizontal: 7,
         paddingVertical: 6.5,
         borderRadius: 7,
         borderWidth: 1,
         borderColor: "transparent",
-        gap: 5,
+        gap: 4,
       },
       listRowSelected: {
         backgroundColor: accentTint,
@@ -815,6 +816,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
       },
       rowLabel: {
         fontSize: 12,
+        lineHeight: 15.5,
         color: theme.colors.foreground,
         fontWeight: "500" as const,
         flexShrink: 1,
@@ -879,11 +881,13 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
       },
       detailTitleLine: {
         flexDirection: "row" as const,
+        flexWrap: "wrap" as const,
         alignItems: "center" as const,
         gap: 6,
       },
       detailTitle: {
         fontSize: 15,
+        lineHeight: 19,
         fontWeight: "700" as const,
         color: theme.colors.foreground,
         flexShrink: 1,
@@ -973,6 +977,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
       },
       segmentedTrack: {
         flexDirection: "row" as const,
+        flexWrap: "wrap" as const,
         alignItems: "center" as const,
         padding: 2.5,
         borderRadius: 9,
@@ -982,11 +987,12 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
         gap: 2,
       },
       segmentedItem: {
-        flex: 1,
+        flexGrow: 1,
+        flexShrink: 0,
         alignItems: "center" as const,
         justifyContent: "center" as const,
         paddingVertical: 5,
-        paddingHorizontal: 2,
+        paddingHorizontal: 4,
         borderRadius: 6.5,
       },
       segmentedItemActive: {
@@ -1059,6 +1065,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
       },
       toggleSubtitle: {
         fontSize: 10.5,
+        lineHeight: 14,
         color: theme.colors.foregroundMuted,
       },
       toggleTrack: {
@@ -1169,6 +1176,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
       },
       footerSummaryText: {
         fontSize: 11.5,
+        lineHeight: 14.5,
         color: theme.colors.foregroundMuted,
         flexShrink: 1,
       },
@@ -1332,7 +1340,6 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
           <View style={styles.rowLabelLine}>
             <Text
               style={[styles.rowLabel, selected && styles.rowLabelSelected]}
-              numberOfLines={1}
             >
               {model.label}
             </Text>
@@ -1692,7 +1699,6 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                                       styles.segmentedText,
                                       active && styles.segmentedTextActive,
                                     ]}
-                                    numberOfLines={1}
                                   >
                                     {effort.label}
                                   </Text>
@@ -1782,7 +1788,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                           </View>
                           <View style={styles.toggleInfo}>
                             <Text style={styles.toggleTitle}>Fast Mode</Text>
-                            <Text style={styles.toggleSubtitle} numberOfLines={1}>
+                            <Text style={styles.toggleSubtitle}>
                               {nonStandardSpeedOption
                                 ? buildSpeedPriceComparison({
                                     standardCostSummary: activeFusionPairing?.standardCostSummary,
@@ -1820,7 +1826,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                           </View>
                           <View style={styles.detailTitleTextCol}>
                             <View style={styles.detailTitleLine}>
-                              <Text style={styles.detailTitle} numberOfLines={1}>
+                              <Text style={styles.detailTitle}>
                                 {activeSingle.label}
                               </Text>
                               {renderTierPill(activeTierStyle, true)}
@@ -1884,7 +1890,6 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                                       styles.segmentedText,
                                       active && styles.segmentedTextActive,
                                     ]}
-                                    numberOfLines={1}
                                   >
                                     {effort.label}
                                   </Text>
@@ -1930,7 +1935,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
                                   ? "Ultrafast Mode"
                                   : "Fast Mode"}
                               </Text>
-                              <Text style={styles.toggleSubtitle} numberOfLines={1}>
+                              <Text style={styles.toggleSubtitle}>
                                 {buildSpeedPriceComparison({
                                   standardCostSummary: activeSingle.standardCostSummary,
                                   fastCostSummary: activeSingle.fastCostSummary,
@@ -1963,7 +1968,7 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
             <View style={styles.footerRow}>
               {!layout.compact ? (
                 <View style={styles.footerSummary}>
-                  <Text style={styles.footerSummaryText} numberOfLines={1}>
+                  <Text style={styles.footerSummaryText} numberOfLines={2}>
                     {selectionSummary}
                   </Text>
                   {renderTierPill(activeTierStyle, false)}
